@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PDF Editor - Fixed Version</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.0/fabric.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 0; padding: 20px; }
+        .toolbar { background: #f8f9fa; padding: 15px; border: 1px solid #ddd; margin-bottom: 20px; }
+        .btn { padding: 8px 16px; margin: 5px; border: 1px solid #ccc; background: white; cursor: pointer; }
+        .btn.active { background: #007bff; color: white; }
+        .pdf-container { text-align: center; }
+        .pdf-page { position: relative; display: inline-block; margin: 20px; border: 1px solid #ccc; }
+        .pdf-canvas { display: block; }
+        input[type="file"] { display: none; }
+        #status { margin-top: 10px; padding: 10px; background: #e9ecef; }
+    </style>
+</head>
+<body>
+    <div class="toolbar">
+        <input type="file" id="pdfInput" accept=".pdf">
+        <button id="loadPdf" class="btn">Load PDF</button>
+        <button id="drawTool" class="btn active">✏️ Draw</button>
+        <button id="textTool" class="btn">📝 Text</button>
+        <button id="selectTool" class="btn">👆 Select</button>
+        <input type="color" id="colorPicker" value="#ff0000">
+        <input type="range" id="strokeWidth" min="1" max="10" value="3">
+        <button id="clear" class="btn">Clear</button>
+        <button id="export" class="btn">Export</button>
+    </div>
+
+    <div id="pdfContainer" class="pdf-container">
+        <div style="padding: 50px; border: 2px dashed #ccc;">
+            Drop PDF here or click Load PDF
+        </div>
+    </div>
+
+    <div id="status">Ready</div>
+
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        class SimplePDFEditor {
+            constructor() {
+                this.currentTool = 'draw';
+                this.canvas = null;
+                this.pdfDoc = null;
+                this.originalBytes = null;
+                this.displayScale = 1.5; // Store the scale factor we use for display
+                this.pdfPageRef = null; // Store reference to the PDF page
+                this.initEvents();
+            }
+
+            initEvents() {
+                document.getElementById('loadPdf').onclick = () => document.getElementById('pdfInput').click();
+                document.getElementById('pdfInput').onchange = (e) => this.loadPDF(e.target.files[0]);
+                document.getElementById('drawTool').onclick = () => this.setTool('draw');
+                document.getElementById('textTool').onclick = () => this.setTool('text');
+                document.getElementById('selectTool').onclick = () => this.setTool('select');
+                document.getElementById('colorPicker').onchange = () => this.updateBrush();
+                document.getElementById('strokeWidth').oninput = () => this.updateBrush();
+                document.getElementById('clear').onclick = () => this.clearCanvas();
+                document.getElementById('export').onclick = () => this.exportPDF();
+            }
+
+            async loadPDF(file) {
+                if (!file) return;
+                
+                this.updateStatus('Loading PDF...');
+                
+                try {
+                    const arrayBuffer = await file.arrayBuffer();
+                    // Store a copy of the buffer to prevent detachment
+                    this.originalBytes = arrayBuffer.slice(0);
+                    
+                    console.log('PDF file size:', this.originalBytes.byteLength);
+                    
+                    // Use a separate copy for PDF.js to avoid buffer conflicts
+                    const pdfJsBuffer = arrayBuffer.slice(0);
+                    const loadingTask = pdfjsLib.getDocument(pdfJsBuffer);
+                    this.pdfDoc = await loadingTask.promise;
+                    
+                    console.log('PDF loaded successfully, pages:', this.pdfDoc.numPages);
+                    
+                    // Render first page only for simplicity
+                    const page = await this.pdfDoc.getPage(1);
+                    this.renderPage(page);
+                    
+                    this.updateStatus('PDF loaded - You can now draw!');
+                } catch (error) {
+                    console.error('Error loading PDF:', error);
+                    this.updateStatus('Error loading PDF: ' + error.message);
+                }
+            }
+
+            async renderPage(page) {
+                const container = document.getElementById('pdfContainer');
+                container.innerHTML = '';
+
+                // Store page reference for export
+                this.pdfPageRef = page;
+                
+                const viewport = page.getViewport({ scale: this.displayScale });
+                
+                // Create page wrapper
+                const pageDiv = document.createElement('div');
+                pageDiv.className = 'pdf-page';
+                
+                // Create PDF canvas
+                const pdfCanvas = document.createElement('canvas');
+                pdfCanvas.className = 'pdf-canvas';
+                pdfCanvas.width = viewport.width;
+                pdfCanvas.height = viewport.height;
+                
+                // Render PDF
+                await page.render({
+                    canvasContext: pdfCanvas.getContext('2d'),
+                    viewport: viewport
+                }).promise;
+
+                // Create Fabric canvas
+                const fabricCanvas = document.createElement('canvas');
+                fabricCanvas.id = 'drawingCanvas';
+                fabricCanvas.width = viewport.width;
+                fabricCanvas.height = viewport.height;
+                fabricCanvas.style.position = 'absolute';
+                fabricCanvas.style.top = '0';
+                fabricCanvas.style.left = '0';
+                fabricCanvas.style.pointerEvents = 'auto';
+
+                // Add to page
+                pageDiv.appendChild(pdfCanvas);
+                pageDiv.appendChild(fabricCanvas);
+                container.appendChild(pageDiv);
+
+                // Initialize Fabric
+                this.canvas = new fabric.Canvas('drawingCanvas', {
+                    width: viewport.width,
+                    height: viewport.height
+                });
+
+                this.setTool('draw');
+                this.updateBrush();
+
+                // Debug events
+                this.canvas.on('mouse:down', (e) => {
+                    console.log('Mouse down:', e.pointer);
+                });
+
+                this.canvas.on('path:created', () => {
+                    console.log('Drawing created!');
+                    this.updateStatus('Drawing created!');
+                });
+            }
+
+            setTool(tool) {
+                this.currentTool = tool;
+                
+                // Update UI
+                document.querySelectorAll('.btn').forEach(b => b.classList.remove('active'));
+                document.getElementById(tool + 'Tool').classList.add('active');
+
+                if (!this.canvas) return;
+
+                switch (tool) {
+                    case 'draw':
+                        this.canvas.isDrawingMode = true;
+                        this.canvas.selection = false;
+                        break;
+                    case 'text':
+                        this.canvas.isDrawingMode = false;
+                        this.canvas.selection = true;
+                        this.canvas.off('mouse:down', this.textHandler);
+                        this.textHandler = (e) => {
+                            if (!e.target) {
+                                const pointer = this.canvas.getPointer(e.e);
+                                const text = new fabric.IText('Type here...', {
+                                    left: pointer.x,
+                                    top: pointer.y,
+                                    fill: document.getElementById('colorPicker').value
+                                });
+                                this.canvas.add(text);
+                                text.enterEditing();
+                            }
+                        };
+                        this.canvas.on('mouse:down', this.textHandler);
+                        break;
+                    case 'select':
+                        this.canvas.isDrawingMode = false;
+                        this.canvas.selection = true;
+                        break;
+                }
+
+                this.updateStatus(`Tool: ${tool}`);
+            }
+
+            updateBrush() {
+                if (!this.canvas) return;
+                
+                const color = document.getElementById('colorPicker').value;
+                const width = parseInt(document.getElementById('strokeWidth').value);
+                
+                this.canvas.freeDrawingBrush.color = color;
+                this.canvas.freeDrawingBrush.width = width;
+            }
+
+            clearCanvas() {
+                if (this.canvas) {
+                    this.canvas.clear();
+                    this.updateStatus('Canvas cleared');
+                }
+            }
+
+            async exportPDF() {
+                if (!this.canvas || !this.originalBytes) {
+                    this.updateStatus('No PDF or annotations to export');
+                    return;
+                }
+
+                try {
+                    this.updateStatus('Exporting...');
+                    
+                    console.log('Starting export, original bytes length:', this.originalBytes.byteLength);
+                    console.log('ArrayBuffer is detached?', this.originalBytes.byteLength === 0);
+
+                    // Create a fresh copy of the ArrayBuffer for pdf-lib
+                    const freshBuffer = this.originalBytes.slice(0);
+                    console.log('Fresh buffer length:', freshBuffer.byteLength);
+
+                    // Load the original PDF with pdf-lib
+                    const pdfDoc = await PDFLib.PDFDocument.load(freshBuffer);
+                    console.log('PDF loaded into pdf-lib successfully');
+                    
+                    const pages = pdfDoc.getPages();
+                    const page = pages[0];
+                    console.log('Got first page, size:', page.getSize());
+
+                    // Only export if there are annotations
+                    if (this.canvas.getObjects().length === 0) {
+                        this.updateStatus('No annotations to export');
+                        return;
+                    }
+
+                    // Get the original PDF page dimensions (at scale 1.0)
+                    const originalViewport = this.pdfPageRef.getViewport({ scale: 1.0 });
+                    
+                    console.log('Display scale:', this.displayScale);
+                    console.log('Canvas dimensions:', { width: this.canvas.width, height: this.canvas.height });
+                    console.log('Original viewport:', { width: originalViewport.width, height: originalViewport.height });
+                    
+                    // Export Fabric.js canvas directly as data URL at correct scale
+                    const fabricDataUrl = this.canvas.toDataURL({
+                        format: 'png',
+                        multiplier: 1.0, // Keep full size for proper annotation thickness
+                        left: 0,
+                        top: 0,
+                        width: this.canvas.width,
+                        height: this.canvas.height
+                    });
+                    
+                    console.log('Fabric canvas exported with scale multiplier:', 1.0 / this.displayScale);
+                    
+                    // Embed in PDF
+                    const pngImage = await pdfDoc.embedPng(fabricDataUrl);
+                    
+                    console.log('Image embedded, drawing on page...');
+                    
+                    // Draw the annotation image on the PDF page at original viewport size
+                    // Note: PDF coordinates start at bottom-left, so we need to flip Y
+                    const { width: pdfWidth, height: pdfHeight } = page.getSize();
+                    page.drawImage(pngImage, {
+                        x: -20, // Move left by 20 points
+                        y: pdfHeight - originalViewport.height + 30, // Flip Y coordinate and move up by 30 points
+                        width: this.canvas.width / this.displayScale, // Scale width to match PDF size
+                        height: this.canvas.height / this.displayScale // Scale height to match PDF size
+                    });
+
+                    // Save the PDF
+                    console.log('Saving PDF...');
+                    const pdfBytes = await pdfDoc.save();
+                    console.log('PDF saved, size:', pdfBytes.length);
+
+                    // Download
+                    const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'annotated-' + Date.now() + '.pdf';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+
+                    this.updateStatus('PDF exported successfully!');
+                    
+                } catch (error) {
+                    console.error('Export error:', error);
+                    this.updateStatus('Export failed: ' + error.message);
+                }
+            }
+
+            updateStatus(message) {
+                document.getElementById('status').textContent = message;
+            }
+        }
+
+        new SimplePDFEditor();
+    </script>
+</body>
+</html>
