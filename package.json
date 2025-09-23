@@ -1,0 +1,23 @@
+{
+  "name": "pdf-editor",
+  "version": "1.0.0",
+  "description": "Browser-based PDF annotation tool with drawing and text capabilities",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc --watch",
+    "dev": "tsc --watch & npx http-server -p 8080",
+    "serve": "npx http-server -p 8080",
+    "clean": "rm -rf dist"
+  },
+  "keywords": ["pdf", "editor", "annotation", "canvas", "drawing"],
+  "author": "RunjiaChen",
+  "license": "MIT",
+  "devDependencies": {
+    "typescript": "^5.0.0",
+    "@types/node": "^20.0.0"
+  },
+  "dependencies": {
+    "http-server": "^14.1.1"
+  }
+}
